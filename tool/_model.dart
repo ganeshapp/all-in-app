@@ -8,7 +8,12 @@
 ///
 ///   - RANGES. After every bet, call and check: the hands the model infers
 ///     the player holds, next to the hand they really hold — the share with
-///     no pair, and the share with two pair or better.
+///     no pair, the share with two pair or better, and where the real hand
+///     sits in the modelled range (0 = the bottom of it, 1 = the top). A true
+///     read averages .50 there whatever the board; over .50 means the player
+///     is stronger than the model thinks. An all-in gets a row of its own as
+///     well as its size, because its size is what was left, not what was
+///     meant.
 ///   - BETS. How often the model expects a player to bet when checked to,
 ///     next to how often they did.
 ///   - FOLDS. The probability the model gave a fold, next to how often the
@@ -30,7 +35,7 @@ import 'package:allin/engine/types.dart';
 
 class _Range {
   int n = 0;
-  double realAir = 0, modelAir = 0, realStrong = 0, modelStrong = 0;
+  double realAir = 0, modelAir = 0, realStrong = 0, modelStrong = 0, rank = 0;
 }
 
 class _Fold {
@@ -42,9 +47,6 @@ class _Bets {
   int n = 0, bet = 0, large = 0;
   double predicted = 0;
 }
-
-int _category(List<int> hole, List<int> board) =>
-    categoryOfScore(evaluateScore([...hole, ...board])).index;
 
 void main(List<String> args) {
   final hands = args.isNotEmpty ? int.parse(args[0]) : 250;
@@ -164,13 +166,25 @@ void main(List<String> args) {
         final b = board.map(cardToInt).toList();
         final combos = publicOpponentCombos(s, s.players[seat], const []);
         if (combos.isEmpty) continue;
-        final real = _category([cardToInt(hole[0]), cardToInt(hole[1])], b);
-        var air = 0, strong = 0;
+        final realScore = evaluateScore([
+          cardToInt(hole[0]),
+          cardToInt(hole[1]),
+          ...b,
+        ]);
+        final real = categoryOfScore(realScore).index;
+        var air = 0, strong = 0, below = 0, level = 0;
         for (final c in combos) {
-          final cat = _category(c, b);
+          final score = evaluateScore([...c, ...b]);
+          final cat = categoryOfScore(score).index;
           if (cat == 0) air++;
           if (cat >= 2) strong++;
+          if (score < realScore) {
+            below++;
+          } else if (score == realScore) {
+            level++;
+          }
         }
+        final rank = (below + level / 2) / combos.length;
         final frac =
             ((d.action.amount ?? 0) - committedBefore) /
             (potBefore == 0 ? 1 : potBefore);
@@ -183,9 +197,11 @@ void main(List<String> args) {
         for (final k in [
           '$kind ${street.label}',
           if (aggro) '$kind ${street.label}:$size',
+          if (aggro && s.players[seat].isAllIn) '$kind ${street.label}:all-in',
         ]) {
           final r = ranges.putIfAbsent(k, _Range.new);
           r.n++;
+          r.rank += rank;
           if (real == 0) r.realAir++;
           if (real >= 2) r.realStrong++;
           r.modelAir += air / combos.length;
@@ -200,7 +216,7 @@ void main(List<String> args) {
   // ignore: avoid_print
   print(
     '  ${"".padRight(18)}    n | no pair: real  model | '
-    'two pair+: real  model',
+    'two pair+: real  model | real hand sits at (true read = .50)',
   );
   for (final k in ranges.keys.toList()..sort()) {
     final r = ranges[k]!;
@@ -208,9 +224,10 @@ void main(List<String> args) {
     String pc(double v) => '${(100 * v / r.n).toStringAsFixed(0)}%'.padLeft(5);
     // ignore: avoid_print
     print(
-      '  ${k.padRight(18)} ${r.n.toString().padLeft(4)} |          '
+      '  ${k.padRight(18)} ${r.n.toString().padLeft(5)} |         '
       '${pc(r.realAir)}  ${pc(r.modelAir)} |            '
-      '${pc(r.realStrong)}  ${pc(r.modelStrong)}',
+      '${pc(r.realStrong)}  ${pc(r.modelStrong)} |   '
+      '${(r.rank / r.n).toStringAsFixed(2)}',
     );
   }
 

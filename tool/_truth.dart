@@ -14,6 +14,11 @@
 ///     thin buckets are where a miscalibrated estimate loses money, and where
 ///     a calibrated one sits at about zero.
 ///
+///   - BY THE BET FACED. The same folds and calls, split by the size of the
+///     bet and by whether the bettor is all-in. A bot can be right on average
+///     and far out on one kind of bet: calls of a river shove believed 50%
+///     and had 24% while calls of a medium river bet were spot on.
+///
 /// River and all-in calls are exact. Flop and turn calls with money behind
 /// ignore the streets still to come.
 ///
@@ -58,6 +63,7 @@ void main(List<String> args) {
   final bias = <String, _Bias>{};
   final calls = <String, _Bucket>{};
   final folds = <String, _Bucket>{};
+  final faced = <String, _Bucket>{};
   var dealt = 0;
 
   for (final seed in seeds) {
@@ -147,6 +153,29 @@ void main(List<String> args) {
               c.believed += believed;
               c.real += real;
               c.ev += ev;
+
+              // The size of the bet as this seat meets it: its price against
+              // the pot before the bet. An all-in is its own row, because how
+              // much it is says how much was left, not what was meant.
+              final fraction = la.callAmount / max(1, s.pot - la.callAmount);
+              final bettor =
+                  s.aggressor == null ? null : s.players[s.aggressor!];
+              final size =
+                  bettor != null && bettor.isAllIn
+                      ? 'all-in'
+                      : fraction <= .4
+                      ? 'small'
+                      : fraction <= .85
+                      ? 'medium'
+                      : 'large';
+              final f = faced.putIfAbsent(
+                '${street.label.padRight(6)} ${t.label.padRight(5)} ${size.padRight(6)}',
+                _Bucket.new,
+              );
+              f.n++;
+              f.believed += believed;
+              f.real += real;
+              f.ev += ev;
             }
           }
         }
@@ -210,4 +239,24 @@ void main(List<String> args) {
 
   dump('CALLS — what calling really won', calls);
   dump('FOLDS — what calling WOULD have won (negative = right to fold)', folds);
+
+  // ignore: avoid_print
+  print('\nBY THE BET FACED — the same decisions by what was bet');
+  // ignore: avoid_print
+  print(
+    '  ${"street / decision / bet".padRight(34)}    n  '
+    'believed   real    net EV   per decision',
+  );
+  for (final k in faced.keys.toList()..sort()) {
+    final c = faced[k]!;
+    if (c.n < 5) continue;
+    // ignore: avoid_print
+    print(
+      '  ${k.padRight(34)} ${c.n.toString().padLeft(4)}    '
+      '${(c.believed / c.n).toStringAsFixed(2)}    '
+      '${(c.real / c.n).toStringAsFixed(2)}  '
+      '${c.ev.toStringAsFixed(0).padLeft(7)}bb   '
+      '${(c.ev / c.n).toStringAsFixed(2).padLeft(7)}bb',
+    );
+  }
 }

@@ -320,13 +320,33 @@ one engine and not the other.
 All-ins, counted properly. The figure quoted through v0.9.2 was all-in *actions* per hand,
 which counts the bet and the call that answers it as two. By hands, 4.1% contained a
 post-flop all-in then and 4.6% do now, which over 3000 hands is the same number give or
-take 0.4 (`dart run tool/_allin.dart`). Looking at each one settled what they are: 220 of
-225 are made with less than the pot behind, into pots already 110 to 170 big blinds deep,
-where the shove and the call are both forced and both correct — an all-in call needs 15 to
-23% and the caller believes about 46%. 3-bet pots are a tenth of hands and two thirds of
-the all-in actions. **The stack-off decisions were never the leak, and how often stacks go
-in has not changed.** What changed is the range model in front of
-them, and with it what the bots lose on thin calls.
+take 0.4 (`dart run tool/_allin.dart`). Looking at each one settled what they are: 237 of
+242 are made with less than the pot behind, into pots already 110 to 170 big blinds deep.
+3-bet pots are a tenth of hands and nearly two thirds of the all-in actions.
+
+Were they right? Priced on the cards that were really out, over 12,000 hands
+(`dart run tool/_allin.dart 1000`):
+
+| all-in call on the | calls | the price needs | caller believes | caller has | won per call |
+|---|---|---|---|---|---|
+| flop | 75 | 22% | 48% | 40% | +36 big blinds |
+| turn | 117 | 17% | 48% | 38% | +42 |
+| river | 119 | 18% | 50% | 24% | +14 |
+
+Every street pays — 77 big blinds per 100 hands between them — and on every street the
+hands folded to a shove would have lost by calling. **The stack-off decisions are not the
+leak, and how often stacks go in has not changed.** What changed is the range model in
+front of them, and with it what the bots lose on thin calls. The river call is the least
+sure of the three: the caller believes twice what it has, and the calls made believing 20%
+to 50% won 12% of the time against a price of 17%. That is the bet-size remainder below,
+showing up where the money is deepest.
+
+This paragraph first said an all-in call "needs 15 to 23% and the caller believes about
+46%", and the v0.10.0 commit message turned "believes" into "has". Believed was all the tool
+measured. It also took a call to be all-in only when the caller had put nothing in on that
+street yet, which missed every bet-then-call-the-shove — 17 of the 104 calls in 3000 hands.
+It now reads an all-in off the stack, checks itself against the engine's own flag after
+every action and stops if they disagree, and prices each call on the real cards.
 
 A version of this work did cut all-ins in single-raised pots by half, and that was a
 symptom rather than a result: its flop bluff prior was 16% when a real flop bet is no-pair
@@ -439,9 +459,12 @@ believed it had about 50% and had about 36%. Calls were profitable on average, b
 price was lower still, and **lost 73 big blinds per 100 hands at the margin** — the calls
 where it believed it had under 20 points to spare. Those calls now make 18 instead, and
 every bucket of folds is still correct to have folded (`dart run tool/_truth.dart`). After
-each kind of action the model's range matches what players hold to within a few points — a
+a call or a check the model's range matches what players hold to within a few points — a
 river caller has two pair or better 79% of the time and is modelled at 75%, a river checker
-has no pair 20% of the time and is modelled at 19% (`dart run tool/_model.dart`).
+has no pair 20% of the time and is modelled at 19% (`dart run tool/_model.dart`). A bet
+taken whole is read right as well: the hand the bettor really holds sits in the middle of
+the range modelled for them on every street. Its *size* is not, and that is the first of
+the known remainders below.
 
 ### How often a player folds
 
@@ -499,6 +522,10 @@ out (`dart run tool/_rollout.dart`):
 | all-in actions per hand | 7.5% | **11.7%** |
 | a strong hand bet, against checking it | −1.6 big blinds | **−10** |
 
+(All-in actions as `tool/_allin.dart` counted them at the time, which left out a call by a
+player already invested on that street. Both columns are on that count; counted fully the
+left one is 8.1%.)
+
 Every one of those numbers is correct for a player maximising chips one street at a time
 against a table that folds too much, and the table they add up to is one nobody would
 recognise. Pricing a single street cannot see that opponents adapt, that later streets
@@ -541,16 +568,16 @@ cannot:
 
 | tool | question |
 |---|---|
-| `tool/_truth.dart` | Is the equity a bot acts on true, and what do its folds and calls win against the real cards? |
-| `tool/_model.dart` | Do the ranges, bet frequencies and fold frequencies the model infers match what players hold and do? |
+| `tool/_truth.dart` | Is the equity a bot acts on true, and what do its folds and calls win against the real cards — by how sure it was, and by the size of the bet it faced? |
+| `tool/_model.dart` | Do the ranges, bet frequencies and fold frequencies the model infers match what players hold and do, and where in the modelled range does the real hand sit? |
 | `tool/_rollout.dart` | What was each bet-or-check choice worth, played out to the end of the hand? |
 | `tool/_exploit.dart` | Can a strategy with no card-reading in it beat the table? |
-| `tool/_allin.dart` | Which hands go all-in, at what stack-to-pot ratio, and was the price there? |
+| `tool/_allin.dart` | Which hands go all-in, at what stack-to-pot ratio, and what did the calls win against the real cards? |
 | `tool/_latency.dart` | How long does a decision take, by street? |
 
 `tool/_exploit.dart` is the counterweight to the range model. Reading bets as strong makes
 bots fold more, and a table that folds more can be run over by somebody who simply bets.
-Seven such strategies are in it and none wins over 9,600 hands each
+Ten such strategies are in it and none shows a profit over 9,600 hands each
 (`dart run tool/_exploit.dart 400 24`):
 
 | strategy | big blinds per 100 |
@@ -562,10 +589,16 @@ Seven such strategies are in it and none wins over 9,600 hands each
 | sane opening range, then barrels turn 60% / river 50% with any two | −23 ± 7 |
 | the same, barrelling a third of the time | −17 ± 10 |
 | the same, betting the flop and giving up | −17 ± 8 |
+| sane opening range, then barrels turn 60% / river 50% at the size of the pot | −24 ± 8 |
+| the same, barrelling a third of the time | −11 ± 10 |
+| bets the flop, checks the turn, pots the river a third of the time | −8 ± 9 |
 
-The last three are the ones to watch, and they are close: each wins a quarter to a third of
-single 400-hand sessions, and the middle one is under two standard errors from break-even.
-Do not read the tool's default eight seeds for a number near zero.
+The ones that pick their spots are the ones to watch, and they are close: each wins a
+quarter to two fifths of single 400-hand sessions. The last two are within about one
+standard error of break-even, so what this table says about them is that they have not been
+shown to win — not that they lose. They are the pot-sized ones, and that is not a
+coincidence: see the first remainder. Do not read the tool's default eight seeds for a
+number near zero.
 
 Against the previous model the half-the-time barreler lost 39 ± 11 and it loses 23 ± 7 now.
 Those overlap, and the direction is what you would expect: a table that no longer pays off
@@ -576,18 +609,46 @@ worth finding, and why this tool is run after any change to how a bet is read.
 
 Known remainders:
 
+- **The size of a bet is read badly, and it is the biggest thing left.** A bet taken whole
+  is read right; split by size it is not. Where the bettor's real hand sits in the range
+  modelled for them — 0.50 is a true read, higher is a player stronger than the model
+  thinks — over 12,000 hands (`dart run tool/_model.dart 1000`):
+
+  | | flop | turn | river |
+  |---|---|---|---|
+  | a large bet, over 85% of the pot | 0.72 | 0.65 | 0.64 |
+  | a medium one | 0.51 | 0.38 | 0.42 |
+  | a small one, 40% of the pot or under | 0.35 | rare | rare |
+  | an all-in, whatever its size | 0.63 | 0.57 | 0.64 |
+
+  The model separates sizes less than play does: a large flop bet is two pair or better 54%
+  of the time and is modelled at 27%. What that costs is in the calls. A bot calling a
+  large bet believes about 54% and has 20% on the flop, 19% on the turn and 28% on the
+  river, and those calls lose on every street — about 23 big blinds per 100 hands between
+  them on `tool/_truth.dart`'s accounting, which is exact on the river (6 of the 23) and
+  ignores the streets still to come before it. The same calls of a medium bet are within
+  five points of true on every street. This is also all of the "river calls run optimistic"
+  an earlier version of this list carried: a medium river bet is called believing 52% and
+  having 51%, a large one 56% and 28%, a shove 50% and 24%. The margin buckets hid it by
+  pooling the three.
+
+  **The model is not the place to start.** The cause is across the table, in the bots' own
+  sizing: bluffs go in at 60–70% of the pot and the pot-sized bets are nearly always
+  monsters. So a big bet from a bot is a tell, the model half believes it, and the half it
+  does not believe is what pays off. Teach the model to believe it fully and the bots fold
+  correctly to each other — and to anybody who bets big with nothing, which the three
+  pot-sized strategies in the table above say is nearly a winning play already. That last
+  part is a prediction, not a measurement; those three rows are the measurement to make
+  after any change here. The order that should work is the sizing first — big bets get
+  their share of bluffs, sized like the hands they stand for — and then reading each size
+  by how often that player makes it, which is this model's own idea applied to the size as
+  well as to the bet.
 - **The bet ladder is still rules, and the table has moved under it.** Rolled out, betting
   a strong hand runs about 1.6 big blinds behind checking it (it has measured between 1.6
   and 2.7 as this work went in), and a weak hand that checks would gain up to 1 by betting:
   opponents fold to bets and bet when checked to, and the ladder bets its monsters
   regardless. Making the slowplay frequency answer to how often the opponent bets when
   checked to is the next step, and it moves in the safe direction — fewer bets, not more.
-- **Bet size is under-resolved.** The model separates a small bet from a large one less
-  than play does (a large flop bet is two pair or better 54% of the time, modelled at 28%).
-  The bots' own sizing is part of it — bluffs go in at 60–70% of the pot and the pot-sized
-  bets are nearly always monsters, which is itself a tell a player can read.
-- **River calls still run optimistic** (believed 53%, had 42%, over 119 calls) though they
-  remain profitable overall; the systematic bias across calls and folds is what closed.
 - **Fewer showdowns**: 14.8% of hands, from 18.1%. Bets get more folds because they are
   believed, and bluffing rises only as fast as the bandit learns it pays.
 - **The stored hand's coach notes are still taken when the hand finishes.** A verdict that
