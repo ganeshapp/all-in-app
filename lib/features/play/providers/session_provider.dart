@@ -1011,6 +1011,8 @@ class SessionNotifier extends Notifier<SessionState> {
 
     final id = _reviewSeq++;
     final coachOn = _coachOn;
+    // Which session this grade belongs to. `startedAt` only ever goes up.
+    final session = state.startedAt;
     ref.read(hapticsProvider).actionCommitted();
 
     _applyStep(0, action);
@@ -1035,6 +1037,14 @@ class SessionNotifier extends Notifier<SessionState> {
         .read(equityServiceProvider)
         .evaluateHero(t, action, id, settings: _settings.coachSettings);
     if (!_alive) return;
+    // A new table was started while this was being graded. Hand numbers begin
+    // again at 1, so a grade from the old table would otherwise be filed
+    // against whichever new hand happens to share its number.
+    //
+    // Nor into one that has been closed. A session resumed from an old
+    // snapshot can carry no start time at all, which is also what a closed
+    // session reads as, so the token alone cannot tell those two apart.
+    if (state.startedAt != session || !state.active) return;
     if (coachOn) state = state.copyWith(coachComputing: false);
 
     if (review == null) {
@@ -1052,15 +1062,43 @@ class SessionNotifier extends Notifier<SessionState> {
     // §4.8: a verdict that resolves after the hand changed is recorded but
     // never shown as a chip. Nor is anything shown while the coach is off —
     // that is the entire difference between on and off.
-    if (coachOn && state.table?.handNumber == t.handNumber) {
-      _pushReview(review);
-    } else {
-      // Still recorded, just never shown — see `_logReviewOnly`.
-      _logReviewOnly(review);
+    if (state.table?.handNumber == t.handNumber) {
+      if (coachOn) {
+        _pushReview(review);
+      } else {
+        // Still recorded, just never shown — see `_logReviewOnly`.
+        _logReviewOnly(review);
+      }
     }
+    // Otherwise the next hand has been dealt, and `reviewLog` is THAT hand's:
+    // logging this there made the new hand wear the old hand's verdict when
+    // it finished. The grade still counts — below, for the hand it was for
+    // and for the session's numbers.
+    _foldLateVerdict(t.handNumber, review);
 
     if (review.kind != ReviewKind.decision) return;
     _recordDecision(t, action, review);
+  }
+
+  /// A verdict that came back after its hand was already finished.
+  ///
+  /// The action is applied before the coach is asked, so the hero never waits
+  /// on a grade. When that action ENDS the hand — a call on the river, a call
+  /// all-in — the hand is finished, and its worst verdict taken, while the
+  /// grade is still being worked out in the isolate. Those are the decisions
+  /// most likely to be the hand's mistake, and the finished hand used to keep
+  /// no trace of them: its dot in the list showed the best of everything
+  /// before the call that lost the pot.
+  void _foldLateVerdict(int handNumber, CoachReview review) {
+    if (review.kind != ReviewKind.decision) return;
+    // Still being played: finishing it will read the log as usual.
+    if (!state.history.any((h) => h.id == handNumber)) return;
+    final had = state.handVerdicts[handNumber];
+    final worst = Verdict.worst([if (had != null) had, review.verdict]);
+    if (worst == null || worst == had) return;
+    state = state.copyWith(
+      handVerdicts: {...state.handVerdicts, handNumber: worst},
+    );
   }
 
   void _noteCoachFailure(TableState t) {

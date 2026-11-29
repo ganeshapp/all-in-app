@@ -257,7 +257,7 @@ four seeded table configurations; regenerate it only for deliberate policy chang
 
 **Facing a re-raise is priced, not looked up.** `engine/evaluate.dart` prices fold / call /
 4-bet in chips and the brain picks between them; `test/engine/bot_brain_ref.dart`'s seven
-`P7*`/`P8*` entries therefore come from this engine (`dart run tool/regen_3bet_ref.dart`),
+`P7*`/`P8*` entries therefore come from this engine (`dart run tool/regen_bot_ref.dart`),
 not from the desktop generator, and the desktop still has the old policy. The reason is a
 measured leak: re-raises are looked up as `myPosition_vs_raiserPosition`, every one of
 those 15 charts is "defender versus an **earlier** seat", and the brain skips charts
@@ -317,21 +317,28 @@ error is about 2.9%, so a hand whose true equity is 0.574 clears or misses the g
 draw rather than on its merits. They were 300 and 450, which is how the same spot 4-bet on
 one engine and not the other.
 
-Known cost, not yet addressed: bot-versus-bot all-ins rose from 3.3% of hands to 6.0%
-(live is ~2%) because wider pre-flop continues make low-SPR pots that reach the felt. All of
-the remainder is post-flop (flop 35, turn 54, river 92 per 3000 hands, and zero pre-flop),
-and post-flop stack-off still decides by rule rather than by price — that is the next thing
-to price. It is not the 4-bet size: shrinking it to 2.0x/0.75-pot moved the money to the flop
-and made the rate marginally worse. Part of the rise is the price of being right: correcting
-all-in realisation to 1 took it from 5.2% to 6.0%, because the lower figure was partly bought
-by understating every all-in call. Flops seen (58.3% vs ~60%) and showdowns (18.1% vs ~25%)
-both sit at or near live rates, and against the logged line all-ins nearly halved — 28.9% to
-15.1% — as the pricing bugs came out.
+All-ins, counted properly. The figure quoted through v0.9.2 was all-in *actions* per hand,
+which counts the bet and the call that answers it as two. By hands, 4.1% contained a
+post-flop all-in then and 4.6% do now, which over 3000 hands is the same number give or
+take 0.4 (`dart run tool/_allin.dart`). Looking at each one settled what they are: 220 of
+225 are made with less than the pot behind, into pots already 110 to 170 big blinds deep,
+where the shove and the call are both forced and both correct — an all-in call needs 15 to
+23% and the caller believes about 46%. 3-bet pots are a tenth of hands and two thirds of
+the all-in actions. **The stack-off decisions were never the leak, and how often stacks go
+in has not changed.** What changed is the range model in front of
+them, and with it what the bots lose on thin calls.
 
-**The desktop is behind by three commits' worth of this.** `../poker` has the priced branch
-as of its v1.8.1, but not the winnable-pot mixing band, the all-in realisation fix, or the
-three regression tests added here (roll-oscillation, 4-bet depth, short-stack call-off).
-Port those before treating the two engines as matched again.
+A version of this work did cut all-ins in single-raised pots by half, and that was a
+symptom rather than a result: its flop bluff prior was 16% when a real flop bet is no-pair
+25% of the time, so bots were over-folding flops and fewer pots grew. With the prior where
+the evidence puts it the flop is played accurately and those pots come back.
+
+**The desktop is behind.** `../poker` has the priced pre-flop branch as of its v1.8.1, but
+not the winnable-pot mixing band, the all-in realisation fix, or the three regression tests
+added in v0.9.2 (roll-oscillation, 4-bet depth, short-stack call-off) — and it has none of
+the post-flop work above, because it has no public opponent model to apply it to: it reads
+ranges with `narrowRange` and the stored bot ranges. Bringing it level means porting
+`opponent_model.dart` first.
 
 The desktop at `../poker` carries the rest of the policy, measured with its own probes
 (`scripts/_probe.ts`, `_table.ts`, `_threebet.ts`, `grade_bots.ts`): fold-to-3-bet
@@ -367,11 +374,10 @@ made inert.
   aggression is assessed on the board **when the wager happened**, only for actual showdown
   contenders; end-of-hand learning reveals from folded seats never count as observations.
   Showdowns are a selected sample, so their influence has a strong prior and a cap.
-- Pre-flop reads shrink toward neutral priors with their own opportunity counts. Each exact
-  post-flop combo gets sequential action likelihoods from board-relative strength, draws,
-  bet size and observed weak aggression. Integer replication supplies bounded weights to
-  the existing range-equity functions. Checks retain traps and aggression retains bluffs.
-  These likelihoods and the one-street bluff EV gate are heuristics, not GTO guarantees.
+- Pre-flop reads shrink toward neutral priors with their own opportunity counts. After the
+  flop, `readRange` gives every hand a player could hold a weight, updated once per action
+  in the order they happened — see "Reading a range from an action" below. Checks retain
+  traps and aggression retains bluffs. These are heuristics, not GTO guarantees.
 - Bluff attempts must clear a conservative expected-value gate using every remaining
   opponent's estimated fold response. All-in players cannot be bluffed out. Calls use pot
   odds (capped to the caller's eligible contributions) and future-street realization; small
@@ -381,10 +387,211 @@ made inert.
   add optional `opponentMemory`, `observations`, `aggressorPreflop` and `bluffedThisHand`
   fields; legacy snapshots default to empty memory/contexts. No SQLite migration is needed.
 
-Mobile copy additions: the replay's “Win equity” status, view toggle and explanatory dialog
-live in `StatsCopy`. They explain sampling, ties, unavailable cards and side-pot limitations.
-The replayer also preserves each engine frame's `actionIndex` so action explanations continue
-working after the frame wording is adapted for the phone.
+### Reading a range from an action
+
+One idea, applied to every bet, call and check:
+
+> **How often does THIS hand take that action = how often the player takes it at all × how
+> much more this hand does than their average hand — capped at 1.**
+
+The frequencies are learned from public play (`betFrequency`, `foldRate`), the bluff share
+from showdowns (`weakRate`), and the shapes are fixed functions of hand strength.
+
+- **A bet** has two parts that share no hands. Hands with something made bet for *value*,
+  more readily the stronger they are and more sharply so for a bigger bet. Hands with
+  nothing made — no pair of their own; a draw or air — are the *bluffs*, draws first. Each
+  part is normalised over the range and they are mixed by the weak rate, so the weak rate is
+  exactly the share of this player's bets made without a hand.
+- **A showdown scores a bet by the same test** (`_noMadeHand`). That is what makes the
+  learned rate usable: an earlier version scored "under half to beat a random hand", which
+  is a different set of hands from the ones the model spent the share on, and a player
+  shown bluffing 58% of their river bets was read at 22% — what an unknown player's bets
+  hold anyway. The no-pair share of a modelled bet now tracks the learned rate within five
+  points at every size and level.
+- **A check is the bet that did not happen** — the exact complement, by the same frequency.
+  Against somebody who bets most of their good hands it caps the range hard; against
+  somebody who rarely bets it says almost nothing.
+- **A call** is the top of the range by strength, with draws let in, reaching as far down as
+  the player's own continue frequency: a call from somebody who folds two times in three is
+  a hand, and a call from a station is very nearly nothing. It is read against how the
+  player *plays* (`foldRate`), not against whether they could fold right now
+  (`foldProbability`, zero for somebody all-in) — or the calls of a player who has since
+  shoved tell you nothing, and their range comes back half missed hands.
+- **The cap is the point.** A player who takes an action nearly every time cannot be doing
+  it only with their best hands, so the strong end fills up and the rest of the range is
+  pulled in until the frequency is met. That is how a relentless bettor gets read as wide
+  without one showdown.
+
+It replaced three unnormalised multipliers, and this is what was wrong with them:
+
+- A bet multiplied a hand's weight by `floor + (1 - weak) * strength^k + weak * bluff`. A
+  bigger bet raised `k`, which shrank the value term for every hand while the bluff term and
+  the floor stood still — so **a pot-sized bet was modelled as more bluff-heavy than a
+  half-pot one**. Over 3000 hands a large turn bet was read as 33% weak hands when it was 7%.
+- A check multiplied by `0.9 - 0.35 * strength`, which barely moved anything: a river
+  checker was modelled at 0.49 strength when real ones average 0.38.
+- The list handed to the equity engine used twelve levels with a floor of one copy, so a
+  hand at 2% of the heaviest weight was dealt in at 8% — and after a bet it is the many
+  weak hands that sit down there.
+
+The consequence, which no win rate showed: facing a turn or river bet, a bot that called
+believed it had about 50% and had about 36%. Calls were profitable on average, because the
+price was lower still, and **lost 73 big blinds per 100 hands at the margin** — the calls
+where it believed it had under 20 points to spare. Those calls now make 18 instead, and
+every bucket of folds is still correct to have folded (`dart run tool/_truth.dart`). After
+each kind of action the model's range matches what players hold to within a few points — a
+river caller has two pair or better 79% of the time and is modelled at 75%, a river checker
+has no pair 20% of the time and is modelled at 19% (`dart run tool/_model.dart`).
+
+### How often a player folds
+
+`foldProbability` is what a bet's price asks for, times how this player answers prices.
+
+- **The shape is the price.** A bet of *b* into *P* needs the folds to come `b / (P + b)` of
+  the time before betting any two cards shows a profit: a quarter of the time to a
+  third-pot bet, half the time to a pot-sized one. A crowd is asked for more.
+- **The level is the player**: the folds they have made, over the folds every price they
+  have faced asked for. One number, moved by every bet they face, then the same again per
+  street and held to the overall level until half a dozen bets on that street say otherwise.
+- The exact street-and-size spot still refines it, as before, on top.
+- **Everybody folding is each fold in turn**, each with one fewer player still in — the last
+  to answer is heads-up against the bet, which is how their fold is recorded.
+
+It replaced `0.45 + (fraction - 0.6) * 0.12`, which said 42% to 50% for everything while the
+truth ran from 25% (a small flop bet) to 76% (a large turn bet). A player meets any one
+street-and-size spot about once in 250 hands, so the table of contexts never learned and
+**the prior was the model**. Predictions are now within seven points of what happens in
+every street-and-size bucket but one: large river bets, predicted to fold 76% and folding
+86%.
+
+The level is deliberately **not** fitted per street. An earlier version was, to the rates
+measured in self-play, and it was wrong within the hour: the moment the bots acted on it
+they bet differently, the callers answered, and those rates were gone. What a price asks
+for does not move; what a player does about it is learned.
+
+### A value bet is priced against what calls it
+
+"Bet when equity is over 0.6" measures a hand against everything the other player could
+hold, and a bet is not played against that. With ranges read accurately, bottom pair became
+60% against a range of mostly missed hands, and was bet "for value" into the only hands that
+beat it. `beatsChecking` asks instead whether the bet is worth more than showing the hand
+down: how often they fold, and the equity against the hands that do not
+(`RangeRead.continuing`). A hand that fails it is a hand to show down — it may still take
+the small flop bet; it is not turned into a bluff.
+
+**Heads-up only**, where it is exact: both equities come from the same per-hand table.
+Against several players the honest version is a sum over *who* calls, and pricing only
+"everybody folds" against "everybody calls" charged a hand the equity of facing all of them
+while paying it for one — a set against three players failed it and checked. Multiway
+keeps the plain rule, where equity against every range at once is already the conservative
+number.
+
+That is the **only** part of the bet-or-check decision that is priced, and the reason is
+recorded here because the obvious next step was tried and is a trap. A version that priced
+check and three bet sizes against each other, one street at a time, was built and rolled
+out (`dart run tool/_rollout.dart`):
+
+| | rules + bandit | every bet priced |
+|---|---|---|
+| bets when checked to, turn | 37% | **83%** |
+| bets over 85% of the pot | 23% | 68% |
+| hands reaching showdown | 14.8% | 8.3% |
+| all-in actions per hand | 7.5% | **11.7%** |
+| a strong hand bet, against checking it | −1.6 big blinds | **−10** |
+
+Every one of those numbers is correct for a player maximising chips one street at a time
+against a table that folds too much, and the table they add up to is one nobody would
+recognise. Pricing a single street cannot see that opponents adapt, that later streets
+exist, or that a check induces. The bluffing bandit can: it learns how often to fire from
+the chips bluffs actually return, which contain all three, and it is bounded by who the
+seat is. Its inputs were wrong; it was not. **Do not replace it with a one-street EV
+comparison.**
+
+### One pass per hand, not one per question
+
+Heads-up, `equityPerCombo` works out the hero's equity against each hand the other player
+can hold once, and equity against the range — or against any re-weighting of it — is a
+weighted average of that. It is exact on the turn and river with the real weights, where
+the replicated list rounded them and was enumerated once per duplicate. Bot decisions run on
+the UI isolate, so this matters: a turn decision went from 8.9ms mean and 77ms worst case to
+under 3ms and about 15ms on the development host (`dart run tool/_latency.dart`). Multiway still goes
+through the replicated lists, whose length is bounded.
+
+### What comes out of the brain is always legal
+
+Every branch sizes a bet by clamping it between the least and the most a seat may put in,
+and when the seat cannot raise at all those are the same number and the "raise" is a call.
+With a stack no bigger than the amount to call, an opening raise came out as `raise 20`
+facing a bet of 20; the engine took it and recorded an all-in call as a raise — the caller's
+pre-flop-raise count went up, they became the aggressor everybody else read as having
+opened, and the hand history said "raises to 20". It was pinned that way in the short-stack
+transcript fixture.
+
+`decideBot` now passes whatever a branch chose through `_legal`: a bet or raise that is not
+allowed becomes the call it amounts to, and a size outside the limits is brought inside
+them. It is fixed at the boundary rather than in the branch that did it so that no branch
+can. A fuzz in `bot_brain_test.dart` holds it there — every table shape from heads-up to
+nine-handed, stacks down to a blind and a half, antes on and off, with one seat making
+arbitrary legal moves at arbitrary sizes — and is what found it.
+
+### Measuring the bots
+
+The tools that found all of the above, each of which answers a question the win rate
+cannot:
+
+| tool | question |
+|---|---|
+| `tool/_truth.dart` | Is the equity a bot acts on true, and what do its folds and calls win against the real cards? |
+| `tool/_model.dart` | Do the ranges, bet frequencies and fold frequencies the model infers match what players hold and do? |
+| `tool/_rollout.dart` | What was each bet-or-check choice worth, played out to the end of the hand? |
+| `tool/_exploit.dart` | Can a strategy with no card-reading in it beat the table? |
+| `tool/_allin.dart` | Which hands go all-in, at what stack-to-pot ratio, and was the price there? |
+| `tool/_latency.dart` | How long does a decision take, by street? |
+
+`tool/_exploit.dart` is the counterweight to the range model. Reading bets as strong makes
+bots fold more, and a table that folds more can be run over by somebody who simply bets.
+Seven such strategies are in it and none wins over 9,600 hands each
+(`dart run tool/_exploit.dart 400 24`):
+
+| strategy | big blinds per 100 |
+|---|---|
+| bets every time it is checked to | −38 ± 2 |
+| opens every hand and fires every street | −412 ± 31 |
+| overbets every river | −275 ± 18 |
+| checks its monsters twice, then bets the river for value | −104 ± 17 |
+| sane opening range, then barrels turn 60% / river 50% with any two | −23 ± 7 |
+| the same, barrelling a third of the time | −17 ± 10 |
+| the same, betting the flop and giving up | −17 ± 8 |
+
+The last three are the ones to watch, and they are close: each wins a quarter to a third of
+single 400-hand sessions, and the middle one is under two standard errors from break-even.
+Do not read the tool's default eight seeds for a number near zero.
+
+Against the previous model the half-the-time barreler lost 39 ± 11 and it loses 23 ± 7 now.
+Those overlap, and the direction is what you would expect: a table that no longer pays off
+value bets is a little kinder to a bluff. For a while it was much kinder — that barreler was
+down to losing 14 — and the cause was the mismatch described above, a learned bluff rate
+that could not recognise a bluffer once shown one. That number is why the mismatch was
+worth finding, and why this tool is run after any change to how a bet is read.
+
+Known remainders:
+
+- **The bet ladder is still rules, and the table has moved under it.** Rolled out, betting
+  a strong hand runs about 1.6 big blinds behind checking it (it has measured between 1.6
+  and 2.7 as this work went in), and a weak hand that checks would gain up to 1 by betting:
+  opponents fold to bets and bet when checked to, and the ladder bets its monsters
+  regardless. Making the slowplay frequency answer to how often the opponent bets when
+  checked to is the next step, and it moves in the safe direction — fewer bets, not more.
+- **Bet size is under-resolved.** The model separates a small bet from a large one less
+  than play does (a large flop bet is two pair or better 54% of the time, modelled at 28%).
+  The bots' own sizing is part of it — bluffs go in at 60–70% of the pot and the pot-sized
+  bets are nearly always monsters, which is itself a tell a player can read.
+- **River calls still run optimistic** (believed 53%, had 42%, over 119 calls) though they
+  remain profitable overall; the systematic bias across calls and folds is what closed.
+- **Fewer showdowns**: 14.8% of hands, from 18.1%. Bets get more folds because they are
+  believed, and bluffing rises only as fast as the bandit learns it pays.
+- **The stored hand's coach notes are still taken when the hand finishes.** A verdict that
+  comes back later reaches the hand's dot in the list but not the notes saved with it.
 
 ### Full reset lifecycle
 

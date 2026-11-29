@@ -267,8 +267,25 @@ Set<HandLabel> _defendRangeFor(double defendMult, Position pos) {
   return _defendCache[key] ??= topPercentRange(key);
 }
 
-BotDecision decideBot(TableState s, int seat, {Random? rng}) {
-  final d = _decideBotInner(s, seat, rng ?? Random());
+/// What a decision was based on, for the tools that grade one.
+///
+/// Hand one to [decideBot] and read it afterwards. Nothing in the app does;
+/// `tool/_truth.dart` and `tool/_rollout.dart` do, because the question they
+/// ask — was the equity a bot acted on TRUE — cannot be asked from outside
+/// without knowing what it believed.
+class BotTrace {
+  /// The equity the bot believed it had against everybody still in, or null
+  /// before the flop.
+  double? equity;
+}
+
+BotDecision decideBot(TableState s, int seat, {Random? rng, BotTrace? trace}) {
+  final inner = _decideBotInner(s, seat, rng ?? Random(), trace);
+  final action = _legal(inner.action, legalActions(s));
+  final d =
+      identical(action, inner.action)
+          ? inner
+          : BotDecision(action: action, range: inner.range);
   final p = s.players[seat];
   final range = d.range;
   final hole = p.hole;
@@ -281,7 +298,58 @@ BotDecision decideBot(TableState s, int seat, {Random? rng}) {
   return d;
 }
 
-BotDecision _decideBotInner(TableState s, int seat, Random rng) {
+/// The action the brain chose, as something the engine's own [legalActions]
+/// allows.
+///
+/// Every branch above sizes a bet by clamping it between the least and the
+/// most the seat may put in — and when the seat cannot raise at all, those
+/// two are the same number and the "raise" is a call. With a stack no bigger
+/// than the amount to call, an opening raise came out as `raise 20` facing a
+/// bet of 20. The engine took it, and recorded an all-in CALL as a raise:
+/// the caller's pre-flop-raise count went up, they became the aggressor
+/// everybody else read as having opened, and the hand history said "raises
+/// to 20".
+///
+/// Fixed here rather than in the branch that did it, so that no branch can:
+/// what comes out of [decideBot] is always legal. A bet or raise that is not
+/// allowed becomes the call it amounts to, and a size outside the limits is
+/// brought inside them.
+Action _legal(Action a, LegalActions la) {
+  // Putting no more chips in: check if that is free, otherwise give up.
+  Action still() => la.canCheck ? const Action.check() : const Action.fold();
+  switch (a.type) {
+    case ActionType.bet:
+    case ActionType.raise:
+      // It wanted chips in. Where it cannot raise, the call is what is left
+      // of that; a bet where only a raise is possible (or the reverse) is the
+      // same intent under the other name.
+      if (!la.canBet && !la.canRaise) {
+        return la.canCall ? Action.call(amount: la.callAmount) : still();
+      }
+      final to = _clampInt(
+        a.amount ?? la.minRaiseTo,
+        la.minRaiseTo,
+        la.maxRaiseTo,
+      );
+      final type = la.canBet ? ActionType.bet : ActionType.raise;
+      if (type == a.type && to == a.amount) return a;
+      return type == ActionType.bet ? Action.bet(to) : Action.raise(to);
+    case ActionType.call:
+      if (!la.canCall) return still();
+      return a.amount == la.callAmount ? a : Action.call(amount: la.callAmount);
+    case ActionType.check:
+      return la.canCheck ? a : still();
+    default:
+      return a;
+  }
+}
+
+BotDecision _decideBotInner(
+  TableState s,
+  int seat,
+  Random rng,
+  BotTrace? trace,
+) {
   final p = s.players[seat];
   final archetype = p.archetype;
   final hole = p.hole;
@@ -764,20 +832,44 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
       s.players
           .where((q) => !q.hasFolded && !q.sittingOut && q.id != seat)
           .toList();
-  final oppCombos = [
-    for (final q in liveOpps) publicOpponentCombos(s, q, hole),
-  ];
+  final reads = [for (final q in liveOpps) readRange(s, q, hole)];
+  // Heads-up, the hero's equity against EACH hand the other player can hold is
+  // worked out once, and equity against the range is the weighted average.
+  // That is exact on the turn and river with the real weights — the
+  // replicated list the equity engine otherwise takes rounds them, and is
+  // enumerated once per duplicate — and it answers a second question below
+  // (what about the part of this range that CALLS?) without a second pass.
+  final headsUp = liveOpps.length == 1 && !reads[0].isEmpty;
+  final perCombo =
+      headsUp
+          ? equityPerCombo(
+            holeInts,
+            boardInts,
+            reads[0].combos,
+            samples: (30000 ~/ reads[0].combos.length).clamp(24, 96),
+            seed: hashSeed('eq|${s.handNumber}|$seat|${s.board.join()}'),
+          )
+          : null;
+  double? weighted(List<double> weights) {
+    var sum = 0.0;
+    var mass = 0.0;
+    for (var i = 0; i < weights.length; i++) {
+      if (perCombo![i] < 0) continue;
+      sum += weights[i] * perCombo[i];
+      mass += weights[i];
+    }
+    return mass > 0 ? sum / mass : null;
+  }
+
+  final oppCombos =
+      headsUp
+          ? const <List<IntCombo>>[]
+          : [for (final r in reads) r.combosForEquity()];
   double e;
-  if (oppCombos.every((c) => c.isNotEmpty) && oppCombos.length == 1) {
-    e =
-        equityVsRange(
-          holeInts,
-          boardInts,
-          oppCombos[0],
-          iters: 260,
-          rng: rng,
-        ).equity;
-  } else if (oppCombos.every((c) => c.isNotEmpty) && oppCombos.length > 1) {
+  final exact = headsUp ? weighted(reads[0].weights) : null;
+  if (exact != null) {
+    e = exact;
+  } else if (oppCombos.isNotEmpty && oppCombos.every((c) => c.isNotEmpty)) {
     e =
         equityVsRanges(
           holeInts,
@@ -798,6 +890,7 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
           rng: rng,
         ).equity;
   }
+  trace?.equity = e;
 
   final tex = boardTexture(boardInts);
   final draw = drawStrength(holeInts, boardInts);
@@ -817,17 +910,22 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
   bool canBluffTo(int to) {
     if (liveOpps.any((q) => q.isAllIn)) return false;
     final risk = to - p.committed;
-    var folds = 1.0;
-    for (final q in liveOpps) {
-      final price = min(max(0, to - q.committed), q.stack);
-      folds *= foldProbability(
-        q,
-        bettor: seat,
-        street: s.street,
-        fraction: price / max(1, s.pot + risk - price),
-        opponents: liveOpps.length,
-      );
-    }
+    // Everybody has to fold, each at the price THEY face. The model owns how
+    // that is put together — one fewer still in for each in turn — so the
+    // brain does not keep a second copy of it.
+    final folds = fieldFoldProbability(
+      liveOpps,
+      bettor: seat,
+      street: s.street,
+      fraction: 0,
+      fractions: [
+        for (final q in liveOpps)
+          () {
+            final price = min(max(0, to - q.committed), q.stack);
+            return price / max(1, s.pot + risk - price);
+          }(),
+      ],
+    );
     return profitableBluff(
       foldProbability: folds,
       equity: e,
@@ -837,8 +935,60 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
     );
   }
 
+  // Is a bet to [to] worth more than showing the hand down?
+  //
+  // "Bet when equity is over 0.6" measures the hand against EVERYTHING the
+  // other player could hold, and a bet is not played against that — it is
+  // played against the part that calls. Bottom pair can be 60% against a
+  // range of mostly missed hands and still be a bad bet: everything it beats
+  // folds and everything that calls beats it. So a value bet is priced
+  // against the calling range: how often they fold, and the equity against
+  // the hands that do not. Folding out hands that had equity counts for the
+  // bet, which is what still makes betting a good-but-vulnerable hand right
+  // on an early street.
+  //
+  // Heads-up only, where it is exact: both equities come from the same
+  // per-hand table, so the test reduces to "equity folded out, plus the bet
+  // times how far ahead of the callers we are". Against several players the
+  // honest version is a sum over WHO calls — fold, fold, call is a different
+  // pot and a different opponent from call, call, call — and pricing only
+  // "everybody folds" against "everybody calls" charged a hand the equity of
+  // facing all of them while paying it for one. A set against three players
+  // failed that and checked. Multiway keeps the plain rule, where equity
+  // against every range at once is already the conservative number.
+  bool beatsChecking(int to) {
+    if (!headsUp) return true;
+    final q = liveOpps[0];
+    final risk = to - p.committed;
+    // What this opponent can actually put in, which is also all the bet can
+    // win or lose when it is called: a short stack calls for less.
+    final price = min(max(0, to - q.committed), q.stack);
+    final (continuing, continues) = reads[0].continuing(
+      1 -
+          foldProbability(
+            q,
+            bettor: seat,
+            street: s.street,
+            fraction: price / max(1, s.pot + risk - price),
+            opponents: 1,
+          ),
+    );
+    return betBeatsShowdown(
+      folds: 1 - continues,
+      equityWhenCalled: weighted(continuing) ?? e,
+      equity: e,
+      pot: s.pot,
+      risk: risk,
+      theirPrice: price,
+    );
+  }
+
   if (!facingBet) {
     if (la.canBet) {
+      // Ahead of the range, but not of what calls: a hand to show down, not
+      // to bet. It may still take the small flop bet below; it is not turned
+      // into a bluff.
+      var catcher = false;
       if (e > 0.8) {
         // Monster: usually bet big, but slowplay dry boards sometimes.
         final slowplayP = tex.wet ? 0.08 : 0.28;
@@ -851,10 +1001,13 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
         final frac =
             tex.wet ? 1.0 : const [0.66, 0.75, 1.25][_clampInt(rnd * 3, 0, 2)];
         final to = _clampInt(s.pot * frac, la.minRaiseTo, la.maxRaiseTo);
-        return BotDecision(
-          action: Action.bet(to),
-          range: narrowed(NarrowKind.aggro),
-        );
+        if (beatsChecking(to)) {
+          return BotDecision(
+            action: Action.bet(to),
+            range: narrowed(NarrowKind.aggro),
+          );
+        }
+        // Not at that size. The smaller one below is called by more.
       }
       if (e > 0.6) {
         // Solid value: size up on wet boards to charge draws.
@@ -863,10 +1016,13 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
           la.minRaiseTo,
           la.maxRaiseTo,
         );
-        return BotDecision(
-          action: Action.bet(to),
-          range: narrowed(NarrowKind.aggro),
-        );
+        if (beatsChecking(to)) {
+          return BotDecision(
+            action: Action.bet(to),
+            range: narrowed(NarrowKind.aggro),
+          );
+        }
+        catcher = true;
       }
       if (e > 0.4 &&
           s.street == Street.flop &&
@@ -932,7 +1088,9 @@ BotDecision _decideBotInner(TableState s, int seat, Random rng) {
         la.minRaiseTo,
         la.maxRaiseTo,
       );
-      if (canBluffTo(bluffTo) && rng.nextDouble() < bluffP * viable) {
+      if (!catcher &&
+          canBluffTo(bluffTo) &&
+          rng.nextDouble() < bluffP * viable) {
         // Remember that this was a bluff, so the hand's outcome can score it.
         if (e < 0.45) p.bluffedThisHand = true;
         // Size a pure bluff like a value bet — the point is to be the same

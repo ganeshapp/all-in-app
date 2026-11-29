@@ -90,6 +90,55 @@ double raiseEv(
   return fe * pot + (1 - fe) * called;
 }
 
+/// Chips a bet is worth.
+///
+/// Two endings, as for a raise: everybody folds and the pot is ours, or
+/// somebody continues and the hand is played for a bigger one. What makes it
+/// different from a rule is [equityWhenCalled] — the equity against the hands
+/// that CALL, not against everything the other player could hold.
+///
+/// That distinction is the whole of value-betting and bluffing. Bottom pair
+/// can be 60% against a range and still be a bad bet, because everything it
+/// beats folds and everything that calls beats it: its equity when called is
+/// near nothing. And a hand with no equity at all is a fine bet when enough
+/// of the range folds. "Bet when equity is over 0.6" cannot tell either case
+/// from a real value bet; this can.
+double betEv({
+  required double folds,
+  required double equityWhenCalled,
+  required num pot,
+  required num bet,
+  double realise = 1,
+}) {
+  final fe = _clamp(folds, 0, 1);
+  final share = _clamp(equityWhenCalled * realise, 0, 1);
+  return fe * pot + (1 - fe) * (share * (pot + 2 * bet) - bet);
+}
+
+/// Is a bet worth more than showing the hand down?
+///
+/// [equity] is against everything the other player could hold — what a check
+/// that ends in a showdown collects. [equityWhenCalled] is against the part
+/// that calls. The bet can only win or lose what the other player can put in,
+/// so against a short stack it is priced at [theirPrice], not at the size the
+/// bettor chose: 75 into somebody with 10 behind is a bet of 10, and pricing
+/// it at 75 threw away cheap bets that were right.
+bool betBeatsShowdown({
+  required double folds,
+  required double equityWhenCalled,
+  required double equity,
+  required num pot,
+  required num risk,
+  required num theirPrice,
+}) =>
+    betEv(
+      folds: folds,
+      equityWhenCalled: equityWhenCalled,
+      pot: pot,
+      bet: math.min(risk, theirPrice),
+    ) >=
+    equity * pot;
+
 enum PricedKind { fold, call, raise }
 
 /// One priced option.

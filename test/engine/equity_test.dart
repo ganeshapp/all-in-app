@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:allin/engine/cards.dart';
 import 'package:allin/engine/equity.dart';
@@ -432,6 +433,116 @@ void main() {
 
     test('iters 0 => empty result', () {
       expect(equityVsField(aks, [], 2, iters: 0, seed: 1), EquityResult.empty);
+    });
+  });
+
+  // One pass per hand instead of one pass per question. Equity against a
+  // range is a weighted average of these, so the brain can ask about the
+  // whole range, the part that calls and the part that would bet without
+  // enumerating the board again — and without the duplicates a replicated
+  // list is enumerated once each for.
+  group('equityPerCombo', () {
+    final range = _combos(['QQ', 'JJ', 'AKs', 'AQo', '98s', '72o', 'KTs']);
+    double average(Float64List eq) {
+      var sum = 0.0;
+      var n = 0;
+      for (final v in eq) {
+        if (v < 0) continue;
+        sum += v;
+        n++;
+      }
+      return sum / n;
+    }
+
+    test(
+      'on the turn and river it is exact: the average IS the range equity',
+      () {
+        for (final board in [
+          ['Kc', '8d', '3h', '2s'],
+          ['Kc', '8d', '3h', '2s', '9c'],
+          ['Qs', 'Jh', 'Tc', '4d'],
+          ['7h', '7d', '2c', 'Ah', 'As'],
+        ]) {
+          for (final hero in [aa, kk, aks, _hand('9d', '8h')]) {
+            final per = equityPerCombo(hero, _ci(board), range);
+            final whole = equityVsRange(hero, _ci(board), range);
+            expect(whole.exact, isTrue);
+            expect(
+              average(per),
+              closeTo(whole.equity, 1e-12),
+              reason: '$hero on $board',
+            );
+          }
+        }
+      },
+    );
+
+    test(
+      'a combo sharing a card with the hero or the board is marked, not scored',
+      () {
+        final board = _ci(['Kc', '8d', '3h', '2s', '9c']);
+        final per = equityPerCombo(aa, board, [
+          _hand('Ah', 'Kd'), // hero holds the Ah
+          _hand('Kc', 'Qd'), // the Kc is on the board
+          _hand('Qs', 'Qd'),
+        ]);
+        expect(per[0], -1);
+        expect(per[1], -1);
+        expect(per[2], 1); // aces beat queens on this board
+      },
+    );
+
+    test('every value is a share, and a tie is a half', () {
+      // Both hands play the board: a chop against anything that cannot beat it.
+      final board = _ci(['Ah', 'Kh', 'Qh', 'Jh', 'Th']);
+      final per = equityPerCombo(_hand('2c', '3d'), board, [
+        _hand('4c', '5d'),
+        _hand('9c', '9d'),
+      ]);
+      expect(per, [.5, .5]);
+      final mixed = equityPerCombo(aks, _ci(['Kc', '8d', '3h', '2s']), range);
+      for (final v in mixed) {
+        expect(v == -1 || (v >= 0 && v <= 1), isTrue);
+      }
+    });
+
+    test('on the flop it is sampled, seeded, and close to the truth', () {
+      final board = _ci(['Kc', '8d', '3h']);
+      final a = equityPerCombo(aks, board, range, samples: 96, seed: 7);
+      final b = equityPerCombo(aks, board, range, samples: 96, seed: 7);
+      expect(a, b, reason: 'same seed, same answer');
+      final truth =
+          equityVsRange(aks, board, range, iters: 60000, seed: 3).equity;
+      expect(average(a), closeTo(truth, .05));
+      // Different run-outs, slightly different answer: it really is sampled.
+      final c = equityPerCombo(aks, board, range, samples: 96, seed: 8);
+      expect(c, isNot(a));
+    });
+
+    test('one pass answers a re-weighted question exactly', () {
+      // The point of the function. Weight the range any way you like — here,
+      // only the hands that would call a bet — and the weighted average of
+      // the same vector equals a fresh exact calculation against that range.
+      final board = _ci(['Kc', '8d', '3h', '2s']);
+      final hero = _hand('9d', '8h'); // second pair: behind QQ, JJ and a king
+      final per = equityPerCombo(hero, board, range);
+      final strongOnly = [
+        for (var i = 0; i < range.length; i++)
+          if (per[i] >= 0 && per[i] < .5) range[i],
+      ];
+      var sum = 0.0;
+      var n = 0;
+      for (var i = 0; i < range.length; i++) {
+        if (per[i] >= 0 && per[i] < .5) {
+          sum += per[i];
+          n++;
+        }
+      }
+      expect(strongOnly, isNotEmpty);
+      expect(
+        sum / n,
+        closeTo(equityVsRange(hero, board, strongOnly).equity, 1e-12),
+      );
     });
   });
 

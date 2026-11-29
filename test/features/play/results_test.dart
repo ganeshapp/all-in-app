@@ -542,8 +542,15 @@ void main() {
   });
 }
 
-/// A table whose hand-over summary pays the hero. Found by replaying seeds
-/// with a passive hero until one of them wins a pot.
+/// A table whose hand-over summary pays the hero and nobody else: every pot
+/// has one winner and it is the hero. Found by replaying seeds with a passive
+/// hero until one of them wins outright.
+///
+/// "Outright" matters. The tests built on this are about the sentence for a
+/// hero who wins alone, and they make their own split and side pots from it.
+/// Asking only for a pot the hero was paid from took whichever such hand came
+/// first — and which hand that is depends on how the bots play, so a change
+/// to them once turned it into a chop.
 TableState _tableWhereHeroWins() {
   for (var seed = 1; seed < 60; seed++) {
     final container = makeContainer(seed: seed);
@@ -560,7 +567,10 @@ TableState _tableWhereHeroWins() {
           final table = state.table!;
           if (table.phase == GamePhase.handOver) {
             final summary = table.summary!;
-            if (summary.potResults.any((p) => p.winners.contains(0)) &&
+            if (summary.potResults.isNotEmpty &&
+                summary.potResults.every(
+                  (p) => p.winners.length == 1 && p.winners.single == 0,
+                ) &&
                 summary.heroNetChips > 0) {
               return table;
             }

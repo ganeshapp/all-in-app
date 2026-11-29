@@ -1,14 +1,18 @@
-/// Re-pins the facing-a-3-bet entries of `test/engine/bot_brain_ref.dart`
-/// from THIS engine.
+/// Re-pins the entries of `test/engine/bot_brain_ref.dart` that belong to
+/// THIS engine: the seven facing-a-3-bet ones (`P7*`, `P8*`) and every river
+/// decision (`R*`).
 ///
-///   dart run tool/regen_3bet_ref.dart
+///   dart run tool/regen_bot_ref.dart
 ///
-/// Every other entry in that file is a desktop pin and stays one: the port
-/// is still expected to match `../poker` on chart lookups, range narrowing
-/// and exact-equity river spots. The facing-3-bet branch is the one place
-/// the mobile policy deliberately diverged — it now prices fold / call /
-/// 4-bet instead of continuing only with AA/KK/QQ/AK — so those entries
-/// cannot come from the desktop generator any more.
+/// The rest of that file is a desktop pin and stays one: the port is still
+/// expected to match `../poker` on chart lookups and range narrowing. These
+/// are the places the mobile policy deliberately leads.
+///
+///   - Facing a 3-bet it prices fold / call / 4-bet instead of continuing
+///     only with AA/KK/QQ/AK.
+///   - After the flop it reads ranges with the public opponent model, which
+///     the desktop does not have, and a value bet has to be ahead of the
+///     hands that call it.
 ///
 /// Run this only for a deliberate policy change, the same rule as
 /// `ALLIN_UPDATE_BOT_FIXTURE=1 flutter test test/engine/lockstep_test.dart`.
@@ -18,6 +22,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:allin/data/preflop_charts.g.dart';
 import 'package:allin/engine/bot_brain.dart';
 import 'package:allin/engine/hand_engine.dart';
 import 'package:allin/engine/types.dart';
@@ -109,6 +114,83 @@ Map<String, dynamic> _entry(TableState s, int seat, double r) {
   };
 }
 
+/// BTN (seat 0, a scripted hero) opens 50 and the BB (seat 2, the bot) calls;
+/// flop and turn check through; optionally the BB checks the river and the
+/// hero bets [heroBets]. Mirrors `_toRiver` in bot_brain_test.dart.
+TableState _toRiver(Archetype arch, List<Card> hole, [int heroBets = 0]) {
+  var s = _setup({2: arch}, {2: hole});
+  for (final q in [3, 4, 5]) {
+    s = applyAction(s, q, const Action.fold());
+  }
+  s = applyAction(s, 0, const Action.raise(50));
+  s = applyAction(s, 1, const Action.fold());
+  s = applyAction(s, 2, const Action.call(amount: 30));
+  for (var i = 0; i < 2; i++) {
+    s = applyAction(s, 2, const Action.check());
+    s = applyAction(s, 0, const Action.check());
+  }
+  if (heroBets > 0) {
+    s = applyAction(s, 2, const Action.check());
+    s = applyAction(s, 0, Action.bet(heroBets));
+  }
+  return s;
+}
+
+List<String> _bbVsBtnCall025() =>
+    chartLabels(kVsRfi100['BB_vs_BTN']!['call']!, 0.25);
+
+Map<String, Map<String, dynamic>> _river() {
+  TableState stored(TableState s) =>
+      s..botRanges = {2: List.of(_bbVsBtnCall025())};
+  final kk = _toRiver(Archetype.tag, ['Ks', 'Kd']);
+  final kkBet = _toRiver(Archetype.tag, ['Ks', 'Kd'], 60);
+  final station = _toRiver(Archetype.station, ['7s', '2h'], 60);
+  final lagAir = _toRiver(Archetype.lag, ['7s', '6h']);
+  final lagPair = _toRiver(Archetype.lag, ['7s', '2h']);
+  Map<String, dynamic> river(TableState s, double r) =>
+      _entry(s, 2, r)..['rangeLen'] = null;
+  final out = <String, Map<String, dynamic>>{
+    'R1_tag_KK_nobet_060': river(kk, 0.6),
+    'R2_tag_KK_nobet_010': river(kk, 0.1),
+    'R2b_tag_KK_nobet_030': river(kk, 0.3),
+    'R3_station_72o_nobet_050': river(
+      _toRiver(Archetype.station, ['7s', '2h']),
+      0.5,
+    ),
+    'R4_tag_KK_vs_bet60_050': river(kkBet, 0.5),
+    'R4b_tag_KK_vs_bet60_090': river(kkBet, 0.9),
+    'R5_nit_72o_vs_bet60_050': river(
+      _toRiver(Archetype.nit, ['7s', '2h'], 60),
+      0.5,
+    ),
+    'R5b_station_72o_vs_bet60_050': river(station, 0.5),
+    'R5c_station_72o_vs_bet60_080': river(station, 0.8),
+    'R5d_station_72o_vs_bet100_050': river(
+      _toRiver(Archetype.station, ['7s', '2h'], 100),
+      0.5,
+    ),
+    'R6_lag_76o_nobet_005': river(lagAir, 0.05),
+    'R6b_lag_76o_nobet_020': river(lagAir, 0.2),
+    'R6c_lag_72o_nobet_005': river(lagPair, 0.05),
+    'R7_tag_KK_nobet_060_stored': river(
+      stored(_toRiver(Archetype.tag, ['Ks', 'Kd'])),
+      0.6,
+    ),
+    'R7b_tag_KK_vs_bet60_090_stored': river(
+      stored(_toRiver(Archetype.tag, ['Ks', 'Kd'], 60)),
+      0.9,
+    ),
+    'R7c_station_72o_nobet_050_stored': river(
+      stored(_toRiver(Archetype.station, ['7s', '2h'])),
+      0.5,
+    ),
+  };
+  for (final e in out.values) {
+    e.remove('rangeLen');
+  }
+  return out;
+}
+
 void main() {
   final nitQQ = _threeBet(Archetype.nit, ['Qc', 'Qd']);
   final tagAA = _threeBet(Archetype.tag, ['Ac', 'Ad']);
@@ -140,8 +222,17 @@ void main() {
     print('${e.key.padRight(32)} ${jsonEncode(e.value['action'])}');
     pre[e.key] = e.value;
   }
+  final riverRef = ref['river'] as Map<String, dynamic>;
+  final river = _river();
+  // Entries this tool owns and no longer produces are stale: drop them.
+  riverRef.removeWhere((k, _) => k.startsWith('R') && !river.containsKey(k));
+  for (final e in river.entries) {
+    // ignore: avoid_print
+    print('${e.key.padRight(34)} ${jsonEncode(e.value['action'])}');
+    riverRef[e.key] = e.value;
+  }
   lines[at] = jsonEncode(ref);
   File(path).writeAsStringSync('${lines.join('\n')}\n');
   // ignore: avoid_print
-  print('\nre-pinned ${fresh.length} entries in $path');
+  print('\nre-pinned ${fresh.length + river.length} entries in $path');
 }

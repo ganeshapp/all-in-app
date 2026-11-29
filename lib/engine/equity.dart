@@ -245,6 +245,145 @@ EquityResult _exactVsCombos(
   return _exactResult(win, tie, lose);
 }
 
+/// Hero's showdown share against EACH of [combos] on a flop, turn or river
+/// board: one value in 0..1 per combo, or -1 where the combo clashes with a
+/// card already out.
+///
+/// The point is what it lets a caller do next. Equity against a range is a
+/// weighted average of these, so one pass answers every question that is the
+/// same hands under different weights — the whole range, the part that calls
+/// a bet, the part that would bet if checked to. Asking them one at a time of
+/// [equityVsRange] re-enumerates the board for each, and does it once per
+/// duplicate in a replicated list besides.
+///
+/// Turn and river are exact. The flop is sampled: [samples] run-outs are
+/// drawn once from [seed] and shared by every combo, so the difference
+/// between two weightings of one range carries far less noise than two
+/// independent estimates would.
+Float64List equityPerCombo(
+  IntCombo hero,
+  List<int> board,
+  List<IntCombo> combos, {
+  int samples = 48,
+  int seed = 1,
+}) {
+  assert(board.length >= 3 && board.length <= 5);
+  final out = Float64List(combos.length);
+  _markUsed(hero, board);
+  final bl = _loadBases(hero, board);
+  final need = 5 - bl;
+  const total = 7;
+
+  if (need == 0) {
+    final hs = evaluateScore(_heroBuf, total);
+    for (int i = 0; i < combos.length; i++) {
+      final v = combos[i];
+      if (_used[v[0]] != 0 || _used[v[1]] != 0) {
+        out[i] = -1;
+        continue;
+      }
+      _villBuf[0] = v[0];
+      _villBuf[1] = v[1];
+      final vs = evaluateScore(_villBuf, total);
+      out[i] =
+          hs > vs
+              ? 1
+              : hs < vs
+              ? 0
+              : .5;
+    }
+    return out;
+  }
+
+  if (need == 1) {
+    // The hero's hand on each river card does not depend on the villain.
+    final heroOn = _perCard;
+    for (int c = 0; c < 52; c++) {
+      if (_used[c] != 0) continue;
+      _heroBuf[2 + bl] = c;
+      heroOn[c] = evaluateScore(_heroBuf, total);
+    }
+    for (int i = 0; i < combos.length; i++) {
+      final v = combos[i];
+      if (_used[v[0]] != 0 || _used[v[1]] != 0) {
+        out[i] = -1;
+        continue;
+      }
+      _villBuf[0] = v[0];
+      _villBuf[1] = v[1];
+      int twice = 0;
+      int count = 0;
+      for (int c = 0; c < 52; c++) {
+        if (_used[c] != 0 || c == v[0] || c == v[1]) continue;
+        _villBuf[2 + bl] = c;
+        final vs = evaluateScore(_villBuf, total);
+        final hs = heroOn[c];
+        twice +=
+            hs > vs
+                ? 2
+                : hs < vs
+                ? 0
+                : 1;
+        count++;
+      }
+      out[i] = count == 0 ? .5 : twice / (2 * count);
+    }
+    return out;
+  }
+
+  // Flop: the same sampled run-outs for every combo.
+  final rand = Mulberry32(seed);
+  final avail = _fillAvail();
+  final k = samples.clamp(1, _kMaxRunouts);
+  for (int j = 0; j < k; j++) {
+    final a = _avail[_pick(rand, avail)];
+    int b = _avail[_pick(rand, avail)];
+    while (b == a) {
+      b = _avail[_pick(rand, avail)];
+    }
+    _runA[j] = a;
+    _runB[j] = b;
+    _heroBuf[2 + bl] = a;
+    _heroBuf[3 + bl] = b;
+    _runHero[j] = evaluateScore(_heroBuf, total);
+  }
+  for (int i = 0; i < combos.length; i++) {
+    final v = combos[i];
+    if (_used[v[0]] != 0 || _used[v[1]] != 0) {
+      out[i] = -1;
+      continue;
+    }
+    _villBuf[0] = v[0];
+    _villBuf[1] = v[1];
+    int twice = 0;
+    int count = 0;
+    for (int j = 0; j < k; j++) {
+      final a = _runA[j];
+      final b = _runB[j];
+      if (a == v[0] || a == v[1] || b == v[0] || b == v[1]) continue;
+      _villBuf[2 + bl] = a;
+      _villBuf[3 + bl] = b;
+      final vs = evaluateScore(_villBuf, total);
+      final hs = _runHero[j];
+      twice +=
+          hs > vs
+              ? 2
+              : hs < vs
+              ? 0
+              : 1;
+      count++;
+    }
+    out[i] = count == 0 ? .5 : twice / (2 * count);
+  }
+  return out;
+}
+
+const int _kMaxRunouts = 128;
+final Int32List _perCard = Int32List(52);
+final Int32List _runA = Int32List(_kMaxRunouts);
+final Int32List _runB = Int32List(_kMaxRunouts);
+final Int32List _runHero = Int32List(_kMaxRunouts);
+
 /* ------------------------------------------------------------------
    Public API
    ------------------------------------------------------------------ */

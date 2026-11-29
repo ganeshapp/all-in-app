@@ -114,6 +114,130 @@ void main() {
     });
   });
 
+  // A bet is not played against everything the other player could hold. It
+  // is played against the part that calls.
+  group('betEv', () {
+    test(
+      'a pure bluff is the folds it gets, less the bet when it does not',
+      () {
+        expect(
+          betEv(folds: .6, equityWhenCalled: 0, pot: 100, bet: 66),
+          closeTo(.6 * 100 - .4 * 66, 1e-9),
+        );
+      },
+    );
+
+    test('with the nuts it is the pot, plus the bet whenever they pay', () {
+      expect(
+        betEv(folds: .7, equityWhenCalled: 1, pot: 100, bet: 50),
+        closeTo(100 + .3 * 50, 1e-9),
+      );
+    });
+
+    test('ahead of the range is not a bet if what calls is ahead of you', () {
+      // Bottom pair on the river against a range of mostly missed hands.
+      // They fold 70% of the time, all of it hands already beaten, and the
+      // 30% that call are ahead four times in five. Against the whole range
+      // that is 0.7 + 0.3 * 0.2 = 76% — and "bet when equity is over 0.6"
+      // bets it. Showing it down is worth 76 chips; betting it, 65.
+      const pot = 100, bet = 60;
+      const folds = .7, whenCalled = .2;
+      const showdown = (folds + (1 - folds) * whenCalled) * pot;
+      expect(
+        betEv(folds: folds, equityWhenCalled: whenCalled, pot: pot, bet: bet),
+        lessThan(showdown - 5),
+      );
+      // The same 76% made the other way round — fewer folds, but ahead of
+      // the hands that call — is a value bet.
+      const fewer = .4, ahead = .6;
+      expect(fewer + (1 - fewer) * ahead, closeTo(.76, 1e-9));
+      expect(
+        betEv(folds: fewer, equityWhenCalled: ahead, pot: pot, bet: bet),
+        greaterThan(showdown + 5),
+      );
+    });
+
+    test('more folds are worth more to a bluff and nothing to the nuts', () {
+      double bluff(double f) =>
+          betEv(folds: f, equityWhenCalled: 0, pot: 100, bet: 60);
+      double nuts(double f) =>
+          betEv(folds: f, equityWhenCalled: 1, pot: 100, bet: 60);
+      expect(bluff(.8), greaterThan(bluff(.4)));
+      expect(nuts(.8), lessThan(nuts(.4)));
+    });
+  });
+
+  group('betBeatsShowdown', () {
+    test('it is the bet against the showdown, nothing more', () {
+      // The bottom-pair bet from above: worth 65 against a showdown worth 76.
+      expect(
+        betBeatsShowdown(
+          folds: .7,
+          equityWhenCalled: .2,
+          equity: .76,
+          pot: 100,
+          risk: 60,
+          theirPrice: 60,
+        ),
+        isFalse,
+      );
+      expect(
+        betBeatsShowdown(
+          folds: .4,
+          equityWhenCalled: .6,
+          equity: .76,
+          pot: 100,
+          risk: 60,
+          theirPrice: 60,
+        ),
+        isTrue,
+      );
+    });
+
+    test('a bet is only as big as the other player can call', () {
+      // 75 into a pot of 100 against somebody with 10 behind. They fold half
+      // the time; called, the hand is 40%; against everything, 65%. Priced at
+      // the 75 the bettor put out it is 62.5 against a showdown of 65 — no
+      // bet. But only 10 of it can be called: 69, and a bet.
+      const folds = .5, called = .4, equity = .65;
+      expect(
+        betBeatsShowdown(
+          folds: folds,
+          equityWhenCalled: called,
+          equity: equity,
+          pot: 100,
+          risk: 75,
+          theirPrice: 10,
+        ),
+        isTrue,
+      );
+      expect(
+        betBeatsShowdown(
+          folds: folds,
+          equityWhenCalled: called,
+          equity: equity,
+          pot: 100,
+          risk: 75,
+          theirPrice: 75,
+        ),
+        isFalse,
+        reason: 'the same bet into a stack that can call all of it',
+      );
+      // And never more than was bet.
+      expect(
+        betBeatsShowdown(
+          folds: folds,
+          equityWhenCalled: called,
+          equity: equity,
+          pot: 100,
+          risk: 10,
+          theirPrice: 500,
+        ),
+        isTrue,
+      );
+    });
+  });
+
   group('realisation', () {
     test('position is worth something and a crowd realises less', () {
       expect(realisation(1, true), greaterThan(realisation(1, false)));

@@ -4,8 +4,10 @@ import 'dart:math';
 import 'package:allin/data/preflop_charts.g.dart';
 import 'package:allin/engine/bot_brain.dart';
 import 'package:allin/engine/cards.dart';
+import 'package:allin/engine/equity.dart';
 import 'package:allin/engine/hand_engine.dart';
 import 'package:allin/engine/notation.dart';
+import 'package:allin/engine/prng.dart';
 import 'package:allin/engine/types.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -855,112 +857,132 @@ void main() {
     });
   });
 
-  group('decideBot postflop (river, exact equity, desktop reference)', () {
-    test('monster not facing a bet: sized by rnd on a dry board', () {
-      final s = _toRiver(Archetype.tag, ['Ks', 'Kd']);
-      _pinRiver(s, 0.6, 'R1_tag_KK_nobet_060'); // 1.25 pot: 137.5 → 138
-      _pinRiver(s, 0.1, 'R2_tag_KK_nobet_010'); // 0.66 pot
-      _pinRiver(s, 0.3, 'R2b_tag_KK_nobet_030'); // 0.75 pot
-      expect(_refRiver('R1_tag_KK_nobet_060')['action']['amount'], 138);
-    });
+  group(
+    'decideBot postflop (river, exact equity, pinned from this engine)',
+    () {
+      test('monster not facing a bet: sized by rnd on a dry board', () {
+        final s = _toRiver(Archetype.tag, ['Ks', 'Kd']);
+        _pinRiver(s, 0.6, 'R1_tag_KK_nobet_060'); // 1.25 pot: 137.5 → 138
+        _pinRiver(s, 0.1, 'R2_tag_KK_nobet_010'); // 0.66 pot
+        _pinRiver(s, 0.3, 'R2b_tag_KK_nobet_030'); // 0.75 pot
+        expect(_refRiver('R1_tag_KK_nobet_060')['action']['amount'], 138);
+      });
 
-    test('junk checks back; the stored range gains the actual label', () {
-      _pinRiver(
-        _toRiver(Archetype.station, ['7s', '2h']),
-        0.5,
-        'R3_station_72o_nobet_050',
-      );
-      expect(_refRiver('R3_station_72o_nobet_050')['range'], ['72o']);
-    });
+      test('junk checks back; the stored range gains the actual label', () {
+        _pinRiver(
+          _toRiver(Archetype.station, ['7s', '2h']),
+          0.5,
+          'R3_station_72o_nobet_050',
+        );
+        expect(_refRiver('R3_station_72o_nobet_050')['range'], ['72o']);
+      });
 
-    test('facing a bet: value raise / call by aggression and pot odds', () {
-      final s = _toRiver(Archetype.tag, ['Ks', 'Kd'], 60);
-      _pinRiver(s, 0.5, 'R4_tag_KK_vs_bet60_050'); // 60 + 170 * 0.8 = 196
-      _pinRiver(s, 0.9, 'R4b_tag_KK_vs_bet60_090');
-    });
+      test('facing a bet: value raise / call by aggression and pot odds', () {
+        final s = _toRiver(Archetype.tag, ['Ks', 'Kd'], 60);
+        _pinRiver(s, 0.5, 'R4_tag_KK_vs_bet60_050'); // 60 + 170 * 0.8 = 196
+        _pinRiver(s, 0.9, 'R4b_tag_KK_vs_bet60_090');
+      });
 
-    test('facing a bet with junk: pot odds and the station calldown', () {
-      _pinRiver(
-        _toRiver(Archetype.nit, ['7s', '2h'], 60),
-        0.5,
-        'R5_nit_72o_vs_bet60_050',
-      );
-      final st = _toRiver(Archetype.station, ['7s', '2h'], 60);
-      _pinRiver(st, 0.5, 'R5b_station_72o_vs_bet60_050');
-      _pinRiver(st, 0.8, 'R5c_station_72o_vs_bet60_080');
-      _pinRiver(
-        _toRiver(Archetype.station, ['7s', '2h'], 100),
-        0.5,
-        'R5d_station_72o_vs_bet100_050',
-      );
-    });
+      test('facing a bet with junk: pot odds and the station calldown', () {
+        _pinRiver(
+          _toRiver(Archetype.nit, ['7s', '2h'], 60),
+          0.5,
+          'R5_nit_72o_vs_bet60_050',
+        );
+        final st = _toRiver(Archetype.station, ['7s', '2h'], 60);
+        _pinRiver(st, 0.5, 'R5b_station_72o_vs_bet60_050');
+        _pinRiver(st, 0.8, 'R5c_station_72o_vs_bet60_080');
+        _pinRiver(
+          _toRiver(Archetype.station, ['7s', '2h'], 100),
+          0.5,
+          'R5d_station_72o_vs_bet100_050',
+        );
+      });
 
-    test(
-      'scare-card barrel: LAG bluffs the K-high river at aggression * 0.12',
-      () {
-        final s = _toRiver(Archetype.lag, ['7s', '2h']);
-        _pinRiver(s, 0.05, 'R6_lag_72o_nobet_005');
-        _pinRiver(s, 0.2, 'R6b_lag_72o_nobet_020');
-      },
-    );
-
-    test(
-      'with a stored range the returned range is narrowed (exact river)',
-      () {
-        final stored = _bbVsBtnCall025();
-        var s = _toRiver(Archetype.tag, ['Ks', 'Kd']);
-        s.botRanges = {2: List.of(stored)};
-        _pinRiver(s, 0.6, 'R7_tag_KK_nobet_060_stored');
-        s = _toRiver(Archetype.tag, ['Ks', 'Kd'], 60);
-        s.botRanges = {2: List.of(stored)};
-        _pinRiver(s, 0.9, 'R7b_tag_KK_vs_bet60_090_stored');
-        s = _toRiver(Archetype.station, ['7s', '2h']);
-        s.botRanges = {2: List.of(stored)};
-        _pinRiver(s, 0.5, 'R7c_station_72o_nobet_050_stored');
-        final ref = _refRiver('R7c_station_72o_nobet_050_stored');
-        expect((ref['range'] as List).length, lessThan(stored.length));
-        expect(ref['range'], contains('72o'));
-      },
-    );
-
-    test('opponent Peek ranges cannot reveal private information to a bot', () {
-      final s = _toRiver(Archetype.station, ['7s', '2h']);
-      final before = decideBot(s.clone(), 2, rng: _FixedRandom(.6));
-      for (final hidden in [
-        ['54o'],
-        ['88', '33'],
-        ['AA'],
-      ]) {
-        final changed = s.clone()..botRanges = {0: hidden};
-        final after = decideBot(changed, 2, rng: _FixedRandom(.6));
-        expect(after.action.type, before.action.type);
-        expect(after.action.amount, before.action.amount);
-      }
-    });
-
-    test('flop decisions consume the injected rng (deterministic)', () {
-      var s = _setup(
-        {2: Archetype.lag},
-        {
-          2: ['Ks', 'Kd'],
+      test(
+        'scare-card barrel: LAG bluffs the K-high river at aggression * 0.12',
+        () {
+          // Seven-high: nothing to show down, so the only way to win is to bet.
+          final s = _toRiver(Archetype.lag, ['7s', '6h']);
+          _pinRiver(s, 0.05, 'R6_lag_76o_nobet_005');
+          _pinRiver(s, 0.2, 'R6b_lag_76o_nobet_020');
         },
       );
-      s = _fold(s, [3, 4, 5]);
-      s = applyAction(s, 0, const Action.raise(50));
-      s = applyAction(s, 1, const Action.fold());
-      s = applyAction(s, 2, const Action.call(amount: 30));
-      expect(s.street, Street.flop);
-      final a = decideBot(s, 2, rng: Random(11));
-      final b = decideBot(s, 2, rng: Random(11));
-      expect(a.action.type, b.action.type);
-      expect(a.action.amount, b.action.amount);
-      expect(a.range, b.range);
-      // Top set on a dry flop: never folds, always continues with a range
-      // holding its own label.
-      expect(a.action.type, isNot(ActionType.fold));
-      expect(a.range, contains('KK'));
-    });
-  });
+
+      test('a hand with showdown value is not turned into a bluff', () {
+        // The same seat, the same roll, the same board — but with bottom pair.
+        // Against somebody who checked the flop and the turn it is ahead of
+        // most of what they hold, and it used to be bet on the scare-card rung
+        // regardless. Everything it beats folds and everything that calls
+        // beats it, so the bet won nothing a check did not: it is a hand to
+        // show down.
+        final s = _toRiver(Archetype.lag, ['7s', '2h']);
+        _pinRiver(s, 0.05, 'R6c_lag_72o_nobet_005');
+        expect(_refRiver('R6c_lag_72o_nobet_005')['action'], {'type': 'check'});
+        expect(_refRiver('R6_lag_76o_nobet_005')['action']['type'], 'bet');
+      });
+
+      test(
+        'with a stored range the returned range is narrowed (exact river)',
+        () {
+          final stored = _bbVsBtnCall025();
+          var s = _toRiver(Archetype.tag, ['Ks', 'Kd']);
+          s.botRanges = {2: List.of(stored)};
+          _pinRiver(s, 0.6, 'R7_tag_KK_nobet_060_stored');
+          s = _toRiver(Archetype.tag, ['Ks', 'Kd'], 60);
+          s.botRanges = {2: List.of(stored)};
+          _pinRiver(s, 0.9, 'R7b_tag_KK_vs_bet60_090_stored');
+          s = _toRiver(Archetype.station, ['7s', '2h']);
+          s.botRanges = {2: List.of(stored)};
+          _pinRiver(s, 0.5, 'R7c_station_72o_nobet_050_stored');
+          final ref = _refRiver('R7c_station_72o_nobet_050_stored');
+          expect((ref['range'] as List).length, lessThan(stored.length));
+          expect(ref['range'], contains('72o'));
+        },
+      );
+
+      test(
+        'opponent Peek ranges cannot reveal private information to a bot',
+        () {
+          final s = _toRiver(Archetype.station, ['7s', '2h']);
+          final before = decideBot(s.clone(), 2, rng: _FixedRandom(.6));
+          for (final hidden in [
+            ['54o'],
+            ['88', '33'],
+            ['AA'],
+          ]) {
+            final changed = s.clone()..botRanges = {0: hidden};
+            final after = decideBot(changed, 2, rng: _FixedRandom(.6));
+            expect(after.action.type, before.action.type);
+            expect(after.action.amount, before.action.amount);
+          }
+        },
+      );
+
+      test('flop decisions consume the injected rng (deterministic)', () {
+        var s = _setup(
+          {2: Archetype.lag},
+          {
+            2: ['Ks', 'Kd'],
+          },
+        );
+        s = _fold(s, [3, 4, 5]);
+        s = applyAction(s, 0, const Action.raise(50));
+        s = applyAction(s, 1, const Action.fold());
+        s = applyAction(s, 2, const Action.call(amount: 30));
+        expect(s.street, Street.flop);
+        final a = decideBot(s, 2, rng: Random(11));
+        final b = decideBot(s, 2, rng: Random(11));
+        expect(a.action.type, b.action.type);
+        expect(a.action.amount, b.action.amount);
+        expect(a.range, b.range);
+        // Top set on a dry flop: never folds, always continues with a range
+        // holding its own label.
+        expect(a.action.type, isNot(ActionType.fold));
+        expect(a.range, contains('KK'));
+      });
+    },
+  );
 
   group('performance', () {
     test('a flop decision vs a wide stored range is fast on the host', () {
@@ -1204,6 +1226,285 @@ void main() {
       }
       return net;
     }
+
+    // The property that failed, tested where it failed.
+    //
+    // Self-play knows every hole card, so the equity a bot BELIEVES it has
+    // can be set against the equity it really has. Facing a turn or river
+    // bet the bots used to overestimate by seven to nine points — they read
+    // a bettor's range as far weaker than bettors' hands are — and paid off
+    // accordingly: thin turn and river calls lost 73 big blinds per 100
+    // hands. Nothing in the suite noticed, because nothing compared a belief
+    // with the cards.
+    //
+    // Measured on these seeds: +8.2 points before, -3.2 after. The bound is
+    // one-sided where it matters and loose on the other side, where the
+    // failure would be a table that folds everything.
+    test(
+      'Run D: a bot facing a turn or river bet knows roughly where it stands',
+      () {
+        var n = 0;
+        var bias = 0.0;
+        for (final seed in [11, 22, 33, 44, 55, 66]) {
+          final rng = Mulberry32(seed);
+          final truth = Random(seed * 7919);
+          var s = createTable(_cfg, rng: rng);
+          s.players[0].archetype = Archetype.tag;
+          for (var h = 0; h < 200; h++) {
+            for (final p in s.players) {
+              p.stack = _cfg.startingStack;
+            }
+            s = startHand(s, rng: rng);
+            var guard = 0;
+            while (s.phase == GamePhase.betting &&
+                s.toAct != null &&
+                guard++ < 400) {
+              final seat = s.toAct!;
+              final street = s.street;
+              final p = s.players[seat];
+              final facing = legalActions(s).toCall > 0;
+              final trace = BotTrace();
+              final d = decideBot(s, seat, rng: rng, trace: trace);
+              final t = d.action.type;
+              if ((street == Street.turn || street == Street.river) &&
+                  facing &&
+                  trace.equity != null &&
+                  (t == ActionType.fold || t == ActionType.call)) {
+                final live =
+                    s.players
+                        .where(
+                          (q) =>
+                              !q.hasFolded &&
+                              !q.sittingOut &&
+                              q.id != seat &&
+                              q.hole != null,
+                        )
+                        .toList();
+                if (live.isNotEmpty) {
+                  final real =
+                      equityVsRanges(
+                        comboToInts((p.hole![0], p.hole![1])),
+                        s.board.map(cardToInt).toList(),
+                        [
+                          for (final q in live)
+                            [comboToInts((q.hole![0], q.hole![1]))],
+                        ],
+                        iters: 300,
+                        rng: truth,
+                      ).equity;
+                  n++;
+                  bias += trace.equity! - real;
+                }
+              }
+              s = applyAction(s, seat, d.action);
+              if (d.range != null) s.botRanges[seat] = d.range!;
+            }
+          }
+        }
+        final points = 100 * bias / n;
+        expect(
+          n,
+          greaterThan(300),
+          reason: 'enough decisions to mean something',
+        );
+        expect(
+          points,
+          lessThan(3),
+          reason:
+              'believed ${points.toStringAsFixed(1)} points more than it had',
+        );
+        expect(
+          points,
+          greaterThan(-9),
+          reason: 'believed ${(-points).toStringAsFixed(1)} points less',
+        );
+      },
+    );
+
+    test('a monster still bets into several players', () {
+      // The calling-range test on a value bet is exact heads-up and is only
+      // applied there. Against several players the honest price is a sum over
+      // WHO calls, and a version that priced just "everybody folds" against
+      // "everybody calls" charged a hand the equity of facing all of them
+      // while paying it for one: top set against two players failed it and
+      // checked.
+      var s = _setup(
+        {2: Archetype.tag},
+        {
+          2: ['Ks', 'Kd'],
+        },
+      );
+      s = applyAction(s, 3, const Action.raise(50));
+      s = applyAction(s, 4, const Action.call(amount: 50));
+      s = _fold(s, [5, 0, 1]);
+      s = applyAction(s, 2, const Action.call(amount: 30));
+      expect(s.street, Street.flop);
+      expect(s.board, ['Kc', '8d', '3h']);
+      expect(s.toAct, 2);
+      expect(s.players.where((p) => !p.hasFolded).length, 3);
+      // Past the slowplay roll, top set bets.
+      for (final r in [0.3, 0.5, 0.7, 0.9]) {
+        final d = decideBot(s, 2, rng: _FixedRandom(r));
+        expect(d.action.type, ActionType.bet, reason: 'roll $r');
+      }
+    });
+
+    test(
+      'a trace says what a decision was based on, and only after the flop',
+      () {
+        final pre = BotTrace();
+        decideBot(
+          _setup({3: Archetype.tag}),
+          3,
+          rng: _FixedRandom(.5),
+          trace: pre,
+        );
+        expect(pre.equity, isNull);
+        final post = BotTrace();
+        decideBot(
+          _toRiver(Archetype.tag, ['Ks', 'Kd']),
+          2,
+          rng: _FixedRandom(.5),
+          trace: post,
+        );
+        // Top set on a dry board is well ahead of anything that checked twice.
+        expect(post.equity, inInclusiveRange(.8, 1.0));
+      },
+    );
+
+    // The brain sizes a bet by clamping it between the least and the most a
+    // seat may put in. When the seat cannot raise at all those are the same
+    // number, and the "raise" is a call.
+    test('a seat that cannot raise calls, and is not recorded as raising', () {
+      var s = createTable(
+        const GameConfig(
+          seats: 3,
+          startingStack: 2000,
+          smallBlind: 10,
+          bigBlind: 20,
+        ),
+        rng: Random(1),
+      );
+      s = startHand(s, rng: Random(7));
+      // Whoever opens the action three-handed has posted nothing. Leave them
+      // exactly the big blind: calling is all they can do.
+      final seat = s.toAct!;
+      s.players[seat]
+        ..archetype = Archetype.tag
+        ..stack = 20
+        ..hole = ['Ah', 'Ad'];
+      expect(s.players[seat].committed, 0);
+      final la = legalActions(s);
+      expect(la.canRaise, isFalse);
+      expect(la.canCall, isTrue);
+      for (final r in [0.01, 0.3, 0.6, 0.99]) {
+        final d = decideBot(s, seat, rng: _FixedRandom(r));
+        // Aces want to raise. It used to come out as `raise 20` facing 20.
+        expect(d.action.type, ActionType.call, reason: 'roll $r');
+        expect(d.action.amount, la.callAmount, reason: 'roll $r');
+        final after = applyAction(s, seat, d.action);
+        expect(after.players[seat].pfrThisHand, isFalse, reason: 'not a raise');
+        expect(after.aggressor, isNot(seat), reason: 'nor the aggressor');
+      }
+    });
+
+    test('no decision is ever one the engine would reject', () {
+      // Every shape of table, stacks down to a blind and a half, and a seat
+      // making arbitrary legal moves at arbitrary sizes to put the bots in
+      // spots ordinary play does not reach.
+      Action chaos(LegalActions la, TableState s, Random r) {
+        final options = <Action>[
+          if (la.canFold) const Action.fold(),
+          if (la.canCheck) const Action.check(),
+          if (la.canCall) Action.call(amount: la.callAmount),
+        ];
+        if (la.canBet || la.canRaise) {
+          final span = la.maxRaiseTo - la.minRaiseTo;
+          final to = switch (r.nextInt(4)) {
+            0 => la.minRaiseTo,
+            1 => la.maxRaiseTo,
+            2 => min(la.maxRaiseTo, max(la.minRaiseTo, s.pot)),
+            _ => la.minRaiseTo + (span <= 0 ? 0 : r.nextInt(span + 1)),
+          };
+          final a = la.canBet ? Action.bet(to) : Action.raise(to);
+          options
+            ..add(a)
+            ..add(a);
+        }
+        return options[r.nextInt(options.length)];
+      }
+
+      var decisions = 0;
+      var postflop = 0;
+      final illegal = <String>[];
+      for (final seats in [2, 3, 6, 9]) {
+        for (final stack in [30, 150, 2000]) {
+          for (final ante in [0, 5]) {
+            final rng = Random(seats * 1000 + stack + ante);
+            var s = createTable(
+              GameConfig(
+                seats: seats,
+                startingStack: stack,
+                smallBlind: 10,
+                bigBlind: 20,
+                ante: ante,
+              ),
+              rng: rng,
+            );
+            for (var h = 0; h < 30; h++) {
+              for (final p in s.players) {
+                if (p.stack < 20) p.stack = stack; // keep the table running
+              }
+              s = startHand(s, rng: rng);
+              var guard = 0;
+              while (s.phase == GamePhase.betting &&
+                  s.toAct != null &&
+                  guard++ < 600) {
+                final seat = s.toAct!;
+                final la = legalActions(s);
+                if (seat == 0) {
+                  s = applyAction(s, 0, chaos(la, s, rng));
+                  continue;
+                }
+                final trace = BotTrace();
+                final d = decideBot(s, seat, rng: rng, trace: trace);
+                final a = d.action;
+                decisions++;
+                final bad = switch (a.type) {
+                  ActionType.check => !la.canCheck,
+                  ActionType.call => !la.canCall || a.amount != la.callAmount,
+                  ActionType.bet =>
+                    !la.canBet ||
+                        a.amount! < la.minRaiseTo ||
+                        a.amount! > la.maxRaiseTo,
+                  ActionType.raise =>
+                    !la.canRaise ||
+                        a.amount! < la.minRaiseTo ||
+                        a.amount! > la.maxRaiseTo,
+                  _ => false,
+                };
+                if (bad) {
+                  illegal.add(
+                    '$seats seats, stack $stack, ante $ante, hand $h, '
+                    '${s.street.label}: ${a.type.label} ${a.amount}',
+                  );
+                }
+                if (s.street != Street.preflop) {
+                  postflop++;
+                  expect(trace.equity, inInclusiveRange(0.0, 1.0));
+                }
+                if (d.range != null) s.botRanges[seat] = d.range!;
+                s = applyAction(s, seat, a);
+              }
+              expect(s.phase, GamePhase.handOver, reason: 'hand $h finishes');
+            }
+          }
+        }
+      }
+      expect(illegal, isEmpty, reason: illegal.take(4).join(' | '));
+      expect(decisions, greaterThan(3000));
+      expect(postflop, greaterThan(600));
+    });
 
     test('Run C: stabbing every check with any two loses', () {
       final net = heroNet(600, Random(7), (s, la) {
